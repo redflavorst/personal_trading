@@ -7,7 +7,7 @@ PositionManager - 포지션 매칭 및 손익 계산
 
 from collections import defaultdict
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from .position import Position, ClosedTrade, ClosedPosition, BuyLot
 
@@ -23,7 +23,6 @@ class PositionManager:
         }
         self.closed_trades: List[ClosedTrade] = []
         self.closed_positions: List[ClosedPosition] = []
-        self.interest_by_loan: Dict[Tuple[str, str], float] = {}
 
         # 포지션별 ClosedTrade 추적 (완전 청산 시 집계용)
         self._position_trades: Dict[str, List[ClosedTrade]] = defaultdict(list)
@@ -49,39 +48,18 @@ class PositionManager:
         self.closed_positions = []
         self._position_trades = defaultdict(list)
 
-        # 1. 이자비용 선처리 (loan_dt별 합산)
-        self._preload_interest_costs(year)
-
-        # 2. 전체 매매 내역 조회 (체결일+시간 순 정렬)
+        # 1. 전체 매매 내역 조회 (체결일+시간 순 정렬)
         trades = self._get_sorted_trades(year)
 
-        # 3. 시간순 순회하며 포지션 관리
+        # 2. 시간순 순회하며 포지션 관리
         for trade in trades:
             if trade['in_out_tp'] in ('매수', '입고'):
                 self._process_buy(trade)
             elif trade['in_out_tp'] == '매도':
                 self._process_sell(trade)
 
-        # 4. 결과 반환
+        # 3. 결과 반환
         return self._build_result(year)
-
-    def _preload_interest_costs(self, year: Optional[int] = None):
-        """이자비용 선처리 (loan_dt별 합산)"""
-        self.interest_by_loan = {}
-
-        if year:
-            start_date = f"{year}0101"
-            end_date = f"{year}1231"
-            expenses = self.db.get_expense_log(start_date, end_date)
-        else:
-            expenses = self.db.get_expense_log()
-
-        for exp in expenses:
-            if exp['interest_fee'] > 0 and exp['loan_dt']:
-                stock_code = exp['stock_code'] or ''
-                loan_dt = exp['loan_dt']
-                key = (stock_code, loan_dt)
-                self.interest_by_loan[key] = self.interest_by_loan.get(key, 0) + exp['interest_fee']
 
     def _get_sorted_trades(self, year: Optional[int] = None) -> List[dict]:
         """전체 매매 내역 조회 (체결일+시간 순 정렬)"""
@@ -145,6 +123,8 @@ class PositionManager:
         sell_fee = trade['cmsn_tax_sum']
         sell_date = trade['contract_dt'] or trade['trde_dt']
         loan_repay_amt = trade.get('loan_repay_amt', 0) or 0
+        # 매도 시 원장에 기록된 이자비용 (int_ls_usfe)
+        sell_interest_fee = trade.get('interest_fee', 0) or 0
 
         # 1순위: 융자상환 매도 (loan_repay_amt > 0)
         if loan_repay_amt > 0:
@@ -160,20 +140,13 @@ class PositionManager:
                 if actual_sell_qty <= 0:
                     return
 
-                # 이자비용 비례 배분 (매도 전 수량 기준)
-                total_interest = self.interest_by_loan.get(key, 0)
-                interest_ratio = actual_sell_qty / position.total_qty if position.total_qty > 0 else 0
-
                 # 평균단가 기준 손익 계산 + FIFO 보유일수
                 closed_trade = position.sell(sell_date, actual_sell_qty, sell_price, sell_fee)
 
-                # 이자비용 설정
-                closed_trade.interest_cost = total_interest * interest_ratio
+                # 이자비용: 매도 원장에 기록된 이자를 직접 사용
+                closed_trade.interest_cost = sell_interest_fee
                 closed_trade.net_pnl = closed_trade.gross_pnl - closed_trade.interest_cost
                 closed_trade.pnl_ratio = (closed_trade.net_pnl / closed_trade.cost_basis * 100) if closed_trade.cost_basis > 0 else 0
-
-                # 사용된 이자비용 차감
-                self.interest_by_loan[key] = total_interest * (1 - interest_ratio)
 
                 self.closed_trades.append(closed_trade)
                 self._position_trades[position_key].append(closed_trade)
@@ -196,8 +169,9 @@ class PositionManager:
 
                 # 평균단가 기준 손익 계산 + FIFO 보유일수
                 closed_trade = position.sell(sell_date, actual_sell_qty, sell_price, sell_fee)
-                closed_trade.interest_cost = 0
-                closed_trade.net_pnl = closed_trade.gross_pnl
+                # 현금 매도도 혹시 이자가 있으면 반영 (대부분 0)
+                closed_trade.interest_cost = sell_interest_fee
+                closed_trade.net_pnl = closed_trade.gross_pnl - closed_trade.interest_cost
 
                 self.closed_trades.append(closed_trade)
                 self._position_trades[position_key].append(closed_trade)
@@ -252,6 +226,9 @@ class PositionManager:
         )
 
         self.closed_positions.append(closed_pos)
+
+        # 해당 포지션의 trades 초기화 (다음 사이클을 위해)
+        del self._position_trades[position_key]
 
     def _build_result(self, year: Optional[int] = None) -> dict:
         """결과 빌드"""

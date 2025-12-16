@@ -23,23 +23,24 @@ def render_journal(db):
     pm = PositionManager(db)
 
     # 서브탭 생성
-    sub_tab1, sub_tab2, sub_tab3, sub_tab4, sub_tab5, sub_tab6 = st.tabs([
+    sub_tab1, sub_tab2, sub_tab3, sub_tab4, sub_tab5, sub_tab6, sub_tab7 = st.tabs([
         "📊 Overview",
-        "📈 Equity Curve",
         "📉 누적손익",
+        "🏆 포지션 순위",
         "📋 종목별/일별 상세",
         "📝 Position Details",
-        "💰 Expense Analysis"
+        "💰 Expense Analysis",
+        "🔍 실현손익 비교"
     ])
 
     with sub_tab1:
-        render_statistics_overview(analyzer, selected_year, db, pm)
+        render_statistics_overview(selected_year, db, pm)
 
     with sub_tab2:
-        render_equity_curve_tab(analyzer, selected_year)
+        render_cumulative_pnl_tab(pm, selected_year)
 
     with sub_tab3:
-        render_cumulative_pnl_tab(pm, selected_year)
+        render_position_ranking_tab(pm, selected_year)
 
     with sub_tab4:
         render_trade_details_tab(pm, selected_year)
@@ -50,54 +51,66 @@ def render_journal(db):
     with sub_tab6:
         render_expense_analysis(analyzer, selected_year)
 
+    with sub_tab7:
+        render_realized_pnl_comparison(pm, selected_year)
 
-def render_statistics_overview(analyzer, year, db, pm):
+
+def render_statistics_overview(year, db, pm):
     """서브탭 1: 전체 통계 Overview"""
     st.markdown(f"### 📊 {year}년 Trading Performance")
 
     # 손익 데이터 계산 (PositionManager 사용)
     pm_result = pm.calculate_pnl(year)
     pm_summary = pm_result['summary']
+    closed_positions = pm_result['closed_positions']
 
-    # 기존 analyzer도 일부 사용 (호환성)
-    result = analyzer.get_realized_pnl_by_year(year)
-    summary = result['summary']
+    # 포지션 기준 통계 계산
+    win_positions = [p for p in closed_positions if p.total_net_pnl > 0]
+    loss_positions = [p for p in closed_positions if p.total_net_pnl < 0]
+
+    total_positions = len(closed_positions)
+    win_count = len(win_positions)
+    loss_count = len(loss_positions)
+    win_rate = (win_count / total_positions * 100) if total_positions > 0 else 0
+
+    avg_win = sum(p.total_net_pnl for p in win_positions) / win_count if win_count else 0
+    avg_loss = sum(p.total_net_pnl for p in loss_positions) / loss_count if loss_count else 0
+    total_win = sum(p.total_net_pnl for p in win_positions)
+    total_loss = abs(sum(p.total_net_pnl for p in loss_positions))
 
     # 보유 종목 (미실현 손익) 섹션
-    render_open_positions_summary(analyzer, db)
+    render_open_positions_summary(db)
     st.markdown("---")
 
-    # 1. Performance Summary (주요 지표)
+    # 1. Performance Summary (주요 지표) - 포지션 기준
     st.markdown("#### Performance Summary (Realized)")
     col1, col2, col3, col4 = st.columns(4)
 
     with col1:
         st.metric(
             "청산 포지션",
-            f"{summary['total_positions']}건",
-            help="해당 연도에 매도 완료된 포지션 수"
+            f"{total_positions}건",
+            help="해당 연도에 완전 청산된 포지션 수"
         )
 
     with col2:
         st.metric(
             "승률",
-            f"{summary['win_rate']:.1f}%",
-            help=f"승: {summary['win_count']}건 / 패: {summary['loss_count']}건"
+            f"{win_rate:.1f}%",
+            help=f"승: {win_count}건 / 패: {loss_count}건"
         )
 
     with col3:
         # 손익비 계산
-        rr_ratio = abs(summary['avg_win'] / summary['avg_loss']) if summary['avg_loss'] != 0 else 0
+        rr_ratio = abs(avg_win / avg_loss) if avg_loss != 0 else 0
         st.metric(
             "평균 손익비",
             f"{rr_ratio:.2f}",
-            help=f"평균 수익: {summary['avg_win']:,.0f}원 / 평균 손실: {summary['avg_loss']:,.0f}원"
+            help=f"평균 수익: {avg_win:,.0f}원 / 평균 손실: {avg_loss:,.0f}원"
         )
 
     with col4:
         # Profit Factor
-        total_win = summary['avg_win'] * summary['win_count']
-        total_loss = abs(summary['avg_loss'] * summary['loss_count'])
         profit_factor = total_win / total_loss if total_loss > 0 else 0
         st.metric(
             "Profit Factor",
@@ -114,25 +127,24 @@ def render_statistics_overview(analyzer, year, db, pm):
     with col1:
         st.metric(
             "총 매매손익 (Gross)",
-            f"₩{summary['total_gross_pnl']:,.0f}",
+            f"₩{pm_summary['total_gross_pnl']:,.0f}",
             help="수수료/세금 차감 후 순수 매매 손익"
         )
 
     with col2:
         st.metric(
-            "총 비용 (이자 등)",
-            f"₩{summary['total_expense']:,.0f}",
-            delta=f"-{summary['total_expense']:,.0f}",
+            "총 비용 (이자)",
+            f"₩{pm_summary['total_interest']:,.0f}",
+            delta=f"-{pm_summary['total_interest']:,.0f}",
             delta_color="inverse",
-            help="융자이자, 수수료 등 비용 합계"
+            help="융자이자 비용 합계"
         )
 
     with col3:
-        pnl_color = "normal" if summary['total_net_pnl'] >= 0 else "inverse"
         st.metric(
             "순손익 (Net P&L)",
-            f"₩{summary['total_net_pnl']:,.0f}",
-            help="매매손익 - 비용"
+            f"₩{pm_summary['total_net_pnl']:,.0f}",
+            help="매매손익 - 이자비용"
         )
 
     st.markdown("---")
@@ -179,7 +191,7 @@ def render_statistics_overview(analyzer, year, db, pm):
         st.info("해당 연도에 청산된 포지션이 없습니다.")
 
 
-def render_open_positions_summary(analyzer, db):
+def render_open_positions_summary(db):
     """Open Position 평가손익 요약 - 계좌 잔고 API 사용"""
     st.markdown("#### 📈 보유 종목 (미실현 손익)")
 
@@ -233,98 +245,6 @@ def render_open_positions_summary(analyzer, db):
                 st.dataframe(display_df, hide_index=True, use_container_width=True)
     else:
         st.info("'계좌 잔고 조회' 버튼을 클릭하여 실제 보유 종목을 확인하세요.")
-
-
-def render_equity_curve_tab(analyzer, year):
-    """서브탭 2: Equity Curve (누적 손익 곡선)"""
-    st.markdown(f"### 📈 {year}년 Equity Curve")
-
-    result = analyzer.get_realized_pnl_by_year(year)
-
-    if not result['cumulative_net']:
-        st.info("해당 연도에 청산된 포지션이 없습니다.")
-        return
-
-    # 날짜 포맷 변환
-    def format_date(d):
-        if len(d) == 8:
-            return f"{d[:4]}-{d[4:6]}-{d[6:8]}"
-        return d
-
-    dates = [format_date(d) for d, _ in result['cumulative_net']]
-    gross_values = [v for _, v in result['cumulative_gross']]
-    net_values = [v for _, v in result['cumulative_net']]
-
-    # Plotly 차트
-    fig = go.Figure()
-
-    # Gross P&L (매매손익)
-    fig.add_trace(go.Scatter(
-        x=dates,
-        y=gross_values,
-        mode='lines',
-        name='매매손익 (Gross)',
-        line=dict(color='blue', width=2),
-        hovertemplate='%{x}<br>Gross: ₩%{y:,.0f}<extra></extra>'
-    ))
-
-    # Net P&L (순손익)
-    fig.add_trace(go.Scatter(
-        x=dates,
-        y=net_values,
-        mode='lines',
-        name='순손익 (Net)',
-        line=dict(color='green', width=2),
-        hovertemplate='%{x}<br>Net: ₩%{y:,.0f}<extra></extra>'
-    ))
-
-    # 0선
-    fig.add_hline(y=0, line_dash="dash", line_color="gray", opacity=0.5)
-
-    fig.update_layout(
-        height=500,
-        xaxis_title="날짜",
-        yaxis_title="누적 손익 (원)",
-        yaxis_tickformat=',',
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="right",
-            x=1
-        ),
-        hovermode='x unified'
-    )
-
-    st.plotly_chart(fig, use_container_width=True)
-
-    # 일별 손익 테이블
-    with st.expander("일별 손익 상세", expanded=False):
-        daily_data = []
-        for dt in sorted(result['daily_pnl'].keys()):
-            gross = result['daily_pnl'].get(dt, 0)
-            expense = result['daily_expense'].get(dt, 0)
-            net = result['daily_net_pnl'].get(dt, 0)
-            daily_data.append({
-                '날짜': format_date(dt),
-                '매매손익': gross,
-                '비용': expense,
-                '순손익': net
-            })
-
-        if daily_data:
-            df = pd.DataFrame(daily_data)
-            df = df.sort_values('날짜', ascending=False)
-
-            st.dataframe(
-                df.style.format({
-                    '매매손익': '₩{:,.0f}',
-                    '비용': '₩{:,.0f}',
-                    '순손익': '₩{:,.0f}'
-                }),
-                hide_index=True,
-                use_container_width=True
-            )
 
 
 def render_cumulative_pnl_tab(pm: PositionManager, year: int):
@@ -497,6 +417,160 @@ def render_cumulative_pnl_tab(pm: PositionManager, year: int):
                 }),
                 hide_index=True,
                 use_container_width=True
+            )
+
+
+def render_position_ranking_tab(pm: PositionManager, year: int):
+    """포지션 순위 탭 - Top/Worst 포지션 표시"""
+    st.markdown(f"### 🏆 {year}년 포지션 순위")
+
+    result = pm.calculate_pnl(year)
+    closed_positions = result['closed_positions']
+
+    if not closed_positions:
+        st.info("해당 연도에 청산된 포지션이 없습니다.")
+        return
+
+    # 날짜 포맷 함수
+    def format_date(d):
+        if d and len(d) == 8:
+            return f"{d[4:6]}/{d[6:8]}"
+        return d or "-"
+
+    def format_period(first, last):
+        return f"{format_date(first)}~{format_date(last)}"
+
+    # 정렬 기준 선택
+    col1, col2 = st.columns([1, 3])
+    with col1:
+        sort_by = st.selectbox(
+            "정렬 기준",
+            ["순손익 (금액)", "수익률 (%)", "보유기간 (일)"],
+            key="ranking_sort"
+        )
+
+    # 정렬
+    if sort_by == "순손익 (금액)":
+        sorted_positions = sorted(closed_positions, key=lambda p: p.total_net_pnl, reverse=True)
+    elif sort_by == "수익률 (%)":
+        sorted_positions = sorted(closed_positions, key=lambda p: p.pnl_ratio, reverse=True)
+    else:  # 보유기간
+        sorted_positions = sorted(closed_positions, key=lambda p: p.total_holding_days, reverse=True)
+
+    # Top 10 / Worst 10
+    top_tab, worst_tab, all_tab = st.tabs(["🥇 Top 10", "🥉 Worst 10", "📋 전체 목록"])
+
+    # 종목명 포맷 (융자면 (융) 표시)
+    def format_name(p):
+        if p.position_type == 'LOAN':
+            return f"{p.stock_name} (융)"
+        return p.stock_name
+
+    with top_tab:
+        st.markdown("#### 최고 수익 포지션")
+        top_10 = sorted_positions[:10]
+
+        top_data = []
+        for i, p in enumerate(top_10, 1):
+            top_data.append({
+                '순위': i,
+                '종목': format_name(p),
+                '순손익': p.total_net_pnl,
+                '수익률': p.pnl_ratio,
+                '보유일': p.total_holding_days,
+                '매매기간': format_period(p.first_buy_date, p.last_sell_date)
+            })
+
+        if top_data:
+            df = pd.DataFrame(top_data)
+            st.dataframe(
+                df.style.format({
+                    '순손익': '₩{:,.0f}',
+                    '수익률': '{:.1f}%'
+                }),
+                hide_index=True,
+                use_container_width=True
+            )
+
+    with worst_tab:
+        st.markdown("#### 최대 손실 포지션")
+        worst_10 = sorted_positions[-10:][::-1]
+
+        worst_data = []
+        for i, p in enumerate(worst_10, 1):
+            worst_data.append({
+                '순위': i,
+                '종목': format_name(p),
+                '순손익': p.total_net_pnl,
+                '수익률': p.pnl_ratio,
+                '보유일': p.total_holding_days,
+                '매매기간': format_period(p.first_buy_date, p.last_sell_date)
+            })
+
+        if worst_data:
+            df = pd.DataFrame(worst_data)
+            st.dataframe(
+                df.style.format({
+                    '순손익': '₩{:,.0f}',
+                    '수익률': '{:.1f}%'
+                }),
+                hide_index=True,
+                use_container_width=True
+            )
+
+    with all_tab:
+        st.markdown("#### 전체 청산 포지션")
+
+        # 필터 옵션
+        filter_col1, filter_col2 = st.columns(2)
+        with filter_col1:
+            filter_type = st.selectbox(
+                "포지션 유형",
+                ["전체", "현금 (CASH)", "융자 (LOAN)"],
+                key="ranking_filter_type"
+            )
+        with filter_col2:
+            filter_result = st.selectbox(
+                "손익 결과",
+                ["전체", "수익만", "손실만"],
+                key="ranking_filter_result"
+            )
+
+        # 필터 적용
+        filtered = sorted_positions
+        if filter_type == "현금 (CASH)":
+            filtered = [p for p in filtered if p.position_type == 'CASH']
+        elif filter_type == "융자 (LOAN)":
+            filtered = [p for p in filtered if p.position_type == 'LOAN']
+
+        if filter_result == "수익만":
+            filtered = [p for p in filtered if p.total_net_pnl > 0]
+        elif filter_result == "손실만":
+            filtered = [p for p in filtered if p.total_net_pnl < 0]
+
+        st.caption(f"총 {len(filtered)}건")
+
+        all_data = []
+        for i, p in enumerate(filtered, 1):
+            all_data.append({
+                '순위': i,
+                '종목': format_name(p),
+                '순손익': p.total_net_pnl,
+                '수익률': p.pnl_ratio,
+                '보유일': p.total_holding_days,
+                '매매기간': format_period(p.first_buy_date, p.last_sell_date)
+            })
+
+        if all_data:
+            df = pd.DataFrame(all_data)
+            st.dataframe(
+                df.style.format({
+                    '순손익': '₩{:,.0f}',
+                    '수익률': '{:.1f}%'
+                }),
+                hide_index=True,
+                use_container_width=True,
+                height=500
             )
 
 
@@ -943,3 +1017,453 @@ def render_expense_analysis(analyzer, year):
             hide_index=True,
             use_container_width=True
         )
+
+
+def render_realized_pnl_comparison(pm: PositionManager, year: int):
+    """실현손익 비교 탭 - 구간별/종목별 필터로 실제 계좌와 비교"""
+    st.markdown(f"### 🔍 {year}년 실현손익 비교")
+    st.caption("실제 계좌의 실현손익과 비교하여 검증할 수 있습니다.")
+
+    # 손익 계산
+    with st.spinner("손익 데이터 로딩 중..."):
+        result = pm.calculate_pnl(year)
+
+    trades = result['closed_trades']
+
+    if not trades:
+        st.info("해당 연도에 청산된 거래가 없습니다.")
+        return
+
+    # 날짜 범위 추출
+    all_dates = sorted(set(t.sell_date for t in trades))
+    if not all_dates:
+        st.info("거래 데이터가 없습니다.")
+        return
+
+    # 날짜 형식 변환 함수
+    def to_date(d: str) -> date:
+        return datetime.strptime(d, "%Y%m%d").date()
+
+    def from_date(d: date) -> str:
+        return d.strftime("%Y%m%d")
+
+    min_date = to_date(all_dates[0])
+    max_date = to_date(all_dates[-1])
+
+    # ========== 필터 섹션 ==========
+    st.markdown("#### 📅 필터 설정")
+
+    col1, col2, col3 = st.columns([1, 1, 1])
+
+    with col1:
+        # 기간 프리셋
+        period_presets = ["전체 기간", "이번 달", "지난 달", "최근 3개월", "직접 선택"]
+        selected_preset = st.selectbox("기간 선택", period_presets, key="pnl_period_preset")
+
+    # 프리셋에 따른 날짜 범위 계산
+    today = datetime.now().date()
+    if selected_preset == "전체 기간":
+        filter_start = min_date
+        filter_end = max_date
+    elif selected_preset == "이번 달":
+        filter_start = date(today.year, today.month, 1)
+        filter_end = today
+    elif selected_preset == "지난 달":
+        if today.month == 1:
+            filter_start = date(today.year - 1, 12, 1)
+            filter_end = date(today.year - 1, 12, 31)
+        else:
+            filter_start = date(today.year, today.month - 1, 1)
+            last_day = (date(today.year, today.month, 1) - timedelta(days=1)).day
+            filter_end = date(today.year, today.month - 1, last_day)
+    elif selected_preset == "최근 3개월":
+        filter_start = today - timedelta(days=90)
+        filter_end = today
+    else:
+        filter_start = min_date
+        filter_end = max_date
+
+    with col2:
+        # 시작일
+        start_date_input = st.date_input(
+            "시작일",
+            value=filter_start,
+            min_value=min_date,
+            max_value=max_date,
+            key="pnl_start_date"
+        )
+
+    with col3:
+        # 종료일
+        end_date_input = st.date_input(
+            "종료일",
+            value=filter_end,
+            min_value=min_date,
+            max_value=max_date,
+            key="pnl_end_date"
+        )
+
+    # 종목 필터
+    all_stocks = sorted(set((t.stock_code, t.stock_name) for t in trades), key=lambda x: x[1])
+    stock_options = ["전체 종목"] + [f"{name} ({code})" for code, name in all_stocks]
+
+    col4, col5 = st.columns([1, 1])
+    with col4:
+        selected_stock = st.selectbox("종목 선택", stock_options, key="pnl_stock_filter")
+
+    with col5:
+        # 포지션 유형 필터
+        position_types = ["전체", "현금 (CASH)", "융자 (LOAN)"]
+        selected_type = st.selectbox("포지션 유형", position_types, key="pnl_type_filter")
+
+    # ========== 필터 적용 ==========
+    start_str = from_date(start_date_input)
+    end_str = from_date(end_date_input)
+
+    filtered_trades = [
+        t for t in trades
+        if start_str <= t.sell_date <= end_str
+    ]
+
+    # 종목 필터
+    if selected_stock != "전체 종목":
+        # "종목명 (코드)" 형식에서 코드 추출
+        stock_code = selected_stock.split("(")[-1].replace(")", "").strip()
+        filtered_trades = [t for t in filtered_trades if t.stock_code == stock_code]
+
+    # 포지션 유형 필터
+    if selected_type == "현금 (CASH)":
+        filtered_trades = [t for t in filtered_trades if t.position_type == 'CASH']
+    elif selected_type == "융자 (LOAN)":
+        filtered_trades = [t for t in filtered_trades if t.position_type == 'LOAN']
+
+    st.markdown("---")
+
+    # ========== 요약 메트릭 ==========
+    st.markdown("#### 📊 실현손익 요약")
+
+    if not filtered_trades:
+        st.warning("선택한 조건에 해당하는 거래가 없습니다.")
+        return
+
+    # 합계 계산
+    total_gross = sum(t.gross_pnl for t in filtered_trades)
+    total_interest = sum(t.interest_cost for t in filtered_trades)
+    total_net = sum(t.net_pnl for t in filtered_trades)
+    total_cost_basis = sum(t.cost_basis for t in filtered_trades)
+    total_sell_amt = sum(t.sell_amount for t in filtered_trades)
+    trade_count = len(filtered_trades)
+    win_count = len([t for t in filtered_trades if t.net_pnl > 0])
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    with col1:
+        st.metric("거래 건수", f"{trade_count}건")
+    with col2:
+        st.metric("승률", f"{(win_count / trade_count * 100):.1f}%" if trade_count > 0 else "0%")
+    with col3:
+        st.metric(
+            "총 매매손익 (Gross)",
+            f"₩{total_gross:,.0f}",
+            help="수수료/세금 차감 후 매매 손익"
+        )
+    with col4:
+        st.metric(
+            "순손익 (Net)",
+            f"₩{total_net:,.0f}",
+            delta=f"이자: -₩{total_interest:,.0f}" if total_interest > 0 else None,
+            help="매매손익 - 이자비용"
+        )
+
+    # 추가 메트릭
+    col5, col6, col7, col8 = st.columns(4)
+    with col5:
+        st.metric("총 매수금액", f"₩{total_cost_basis:,.0f}")
+    with col6:
+        st.metric("총 매도금액", f"₩{total_sell_amt:,.0f}")
+    with col7:
+        avg_pnl_ratio = (total_net / total_cost_basis * 100) if total_cost_basis > 0 else 0
+        st.metric("평균 손익률", f"{avg_pnl_ratio:+.2f}%")
+    with col8:
+        st.metric("이자비용 합계", f"₩{total_interest:,.0f}")
+
+    st.markdown("---")
+
+    # ========== 상세 테이블 섹션 ==========
+    detail_view = st.radio(
+        "상세 보기",
+        ["일별 집계", "종목별 집계", "거래 상세"],
+        horizontal=True,
+        key="pnl_detail_view"
+    )
+
+    if detail_view == "일별 집계":
+        render_daily_summary_table(filtered_trades)
+    elif detail_view == "종목별 집계":
+        render_stock_summary_table(filtered_trades)
+    else:
+        render_trade_detail_table(filtered_trades)
+
+    # ========== 검증 도우미 ==========
+    st.markdown("---")
+    st.markdown("#### 🔎 계좌 검증 도우미")
+    st.caption("실제 증권사 계좌의 실현손익과 비교하세요.")
+
+    with st.expander("검증 방법 안내", expanded=False):
+        st.markdown("""
+        **키움증권 실현손익 확인 방법:**
+        1. HTS/MTS > 계좌 > 실현손익 조회
+        2. 동일한 기간/종목 설정 후 비교
+
+        **주의사항:**
+        - 이자비용 포함 여부 확인 (증권사는 보통 미포함)
+        - 체결일 vs 결제일 차이 (T+2)
+        - 융자거래의 경우 상환일 기준
+        """)
+
+    # 복사용 요약 텍스트
+    summary_text = f"""
+[실현손익 요약]
+기간: {start_date_input.strftime('%Y-%m-%d')} ~ {end_date_input.strftime('%Y-%m-%d')}
+종목: {selected_stock}
+포지션: {selected_type}
+
+거래 건수: {trade_count}건
+총 매매손익(Gross): ₩{total_gross:,.0f}
+이자비용: ₩{total_interest:,.0f}
+순손익(Net): ₩{total_net:,.0f}
+"""
+    st.text_area("검증용 요약 (복사하여 비교)", summary_text, height=200, key="pnl_summary_copy")
+
+
+def render_daily_summary_table(trades):
+    """일별 집계 테이블"""
+    st.markdown("##### 일별 실현손익")
+
+    daily_data = {}
+    for t in trades:
+        date = t.sell_date
+        if date not in daily_data:
+            daily_data[date] = {
+                'date': date,
+                'count': 0,
+                'gross': 0,
+                'interest': 0,
+                'net': 0,
+                'stocks': set()
+            }
+        daily_data[date]['count'] += 1
+        daily_data[date]['gross'] += t.gross_pnl
+        daily_data[date]['interest'] += t.interest_cost
+        daily_data[date]['net'] += t.net_pnl
+        daily_data[date]['stocks'].add(t.stock_name)
+
+    # 테이블 데이터
+    table_data = []
+    for date in sorted(daily_data.keys(), reverse=True):
+        d = daily_data[date]
+        formatted_date = f"{date[:4]}-{date[4:6]}-{date[6:8]}"
+        table_data.append({
+            '날짜': formatted_date,
+            '거래수': d['count'],
+            '종목': ', '.join(list(d['stocks'])[:3]) + ('...' if len(d['stocks']) > 3 else ''),
+            'Gross P&L': d['gross'],
+            '이자': d['interest'],
+            'Net P&L': d['net']
+        })
+
+    df = pd.DataFrame(table_data)
+
+    def color_pnl(val):
+        if isinstance(val, (int, float)):
+            if val > 0:
+                return 'color: green'
+            elif val < 0:
+                return 'color: red'
+        return ''
+
+    st.dataframe(
+        df.style.format({
+            'Gross P&L': '₩{:,.0f}',
+            '이자': '₩{:,.0f}',
+            'Net P&L': '₩{:,.0f}'
+        }).applymap(color_pnl, subset=['Net P&L']),
+        hide_index=True,
+        use_container_width=True,
+        height=400
+    )
+
+    # 합계 표시
+    total_gross = sum(d['gross'] for d in daily_data.values())
+    total_interest = sum(d['interest'] for d in daily_data.values())
+    total_net = sum(d['net'] for d in daily_data.values())
+
+    st.markdown(f"**합계:** Gross ₩{total_gross:,.0f} | 이자 ₩{total_interest:,.0f} | Net ₩{total_net:,.0f}")
+
+
+def render_stock_summary_table(trades):
+    """종목별 집계 테이블"""
+    st.markdown("##### 종목별 실현손익")
+
+    stock_data = {}
+    for t in trades:
+        key = t.stock_code
+        if key not in stock_data:
+            stock_data[key] = {
+                'stock_name': t.stock_name,
+                'count': 0,
+                'qty': 0,
+                'buy_amt': 0,
+                'sell_amt': 0,
+                'gross': 0,
+                'interest': 0,
+                'net': 0
+            }
+        stock_data[key]['count'] += 1
+        stock_data[key]['qty'] += t.sell_qty
+        stock_data[key]['buy_amt'] += t.cost_basis
+        stock_data[key]['sell_amt'] += t.sell_amount
+        stock_data[key]['gross'] += t.gross_pnl
+        stock_data[key]['interest'] += t.interest_cost
+        stock_data[key]['net'] += t.net_pnl
+
+    # 정렬 옵션
+    sort_by = st.selectbox(
+        "정렬",
+        ["손익 (높은순)", "손익 (낮은순)", "거래횟수", "종목명"],
+        key="stock_sort_compare"
+    )
+
+    stock_list = list(stock_data.items())
+    if sort_by == "손익 (높은순)":
+        stock_list.sort(key=lambda x: x[1]['net'], reverse=True)
+    elif sort_by == "손익 (낮은순)":
+        stock_list.sort(key=lambda x: x[1]['net'])
+    elif sort_by == "거래횟수":
+        stock_list.sort(key=lambda x: x[1]['count'], reverse=True)
+    else:
+        stock_list.sort(key=lambda x: x[1]['stock_name'])
+
+    # 테이블 데이터
+    table_data = []
+    for code, s in stock_list:
+        pnl_ratio = (s['net'] / s['buy_amt'] * 100) if s['buy_amt'] > 0 else 0
+        table_data.append({
+            '종목': s['stock_name'],
+            '거래수': s['count'],
+            '총수량': s['qty'],
+            '매수금액': s['buy_amt'],
+            '매도금액': s['sell_amt'],
+            'Gross P&L': s['gross'],
+            '이자': s['interest'],
+            'Net P&L': s['net'],
+            '손익률': pnl_ratio
+        })
+
+    df = pd.DataFrame(table_data)
+
+    def color_pnl(val):
+        if isinstance(val, (int, float)):
+            if val > 0:
+                return 'color: green'
+            elif val < 0:
+                return 'color: red'
+        return ''
+
+    st.dataframe(
+        df.style.format({
+            '총수량': '{:,.0f}',
+            '매수금액': '₩{:,.0f}',
+            '매도금액': '₩{:,.0f}',
+            'Gross P&L': '₩{:,.0f}',
+            '이자': '₩{:,.0f}',
+            'Net P&L': '₩{:,.0f}',
+            '손익률': '{:+.2f}%'
+        }).applymap(color_pnl, subset=['Net P&L', '손익률']),
+        hide_index=True,
+        use_container_width=True,
+        height=400
+    )
+
+    # 합계
+    total_gross = sum(s['gross'] for _, s in stock_list)
+    total_interest = sum(s['interest'] for _, s in stock_list)
+    total_net = sum(s['net'] for _, s in stock_list)
+
+    st.markdown(f"**합계:** Gross ₩{total_gross:,.0f} | 이자 ₩{total_interest:,.0f} | Net ₩{total_net:,.0f}")
+
+
+def render_trade_detail_table(trades):
+    """거래 상세 테이블"""
+    st.markdown("##### 거래 상세")
+
+    # 정렬 옵션
+    sort_by = st.selectbox(
+        "정렬",
+        ["매도일 (최신순)", "매도일 (오래된순)", "손익 (높은순)", "손익 (낮은순)"],
+        key="trade_sort_compare"
+    )
+
+    sorted_trades = list(trades)
+    if sort_by == "매도일 (최신순)":
+        sorted_trades.sort(key=lambda x: x.sell_date, reverse=True)
+    elif sort_by == "매도일 (오래된순)":
+        sorted_trades.sort(key=lambda x: x.sell_date)
+    elif sort_by == "손익 (높은순)":
+        sorted_trades.sort(key=lambda x: x.net_pnl, reverse=True)
+    else:
+        sorted_trades.sort(key=lambda x: x.net_pnl)
+
+    table_data = []
+    for t in sorted_trades:
+        formatted_sell_date = f"{t.sell_date[:4]}-{t.sell_date[4:6]}-{t.sell_date[6:8]}"
+        pnl_ratio = (t.net_pnl / t.cost_basis * 100) if t.cost_basis > 0 else 0
+        table_data.append({
+            '매도일': formatted_sell_date,
+            '종목': t.stock_name,
+            '유형': t.position_type,
+            '수량': t.sell_qty,
+            '평균매수가': t.avg_buy_price,
+            '매도가': t.sell_price,
+            '매수금액': t.cost_basis,
+            '매도금액': t.sell_amount,
+            'Gross P&L': t.gross_pnl,
+            '이자': t.interest_cost,
+            'Net P&L': t.net_pnl,
+            '손익률': pnl_ratio,
+            '보유일': t.holding_days
+        })
+
+    df = pd.DataFrame(table_data)
+
+    def color_pnl(val):
+        if isinstance(val, (int, float)):
+            if val > 0:
+                return 'color: green'
+            elif val < 0:
+                return 'color: red'
+        return ''
+
+    st.dataframe(
+        df.style.format({
+            '수량': '{:,.0f}',
+            '평균매수가': '₩{:,.0f}',
+            '매도가': '₩{:,.0f}',
+            '매수금액': '₩{:,.0f}',
+            '매도금액': '₩{:,.0f}',
+            'Gross P&L': '₩{:,.0f}',
+            '이자': '₩{:,.0f}',
+            'Net P&L': '₩{:,.0f}',
+            '손익률': '{:+.2f}%'
+        }).applymap(color_pnl, subset=['Net P&L', '손익률']),
+        hide_index=True,
+        use_container_width=True,
+        height=500
+    )
+
+    # 합계
+    total_gross = sum(t.gross_pnl for t in sorted_trades)
+    total_interest = sum(t.interest_cost for t in sorted_trades)
+    total_net = sum(t.net_pnl for t in sorted_trades)
+
+    st.markdown(f"**합계:** Gross ₩{total_gross:,.0f} | 이자 ₩{total_interest:,.0f} | Net ₩{total_net:,.0f}")

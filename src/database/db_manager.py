@@ -218,10 +218,17 @@ class DBManager:
                 loan_dt TEXT,
                 loan_repay_amt REAL DEFAULT 0,
                 cmsn_tax_sum REAL DEFAULT 0,
+                interest_fee REAL DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(trde_dt, trade_no)
             )
         ''')
+
+        # interest_fee 컬럼 추가 (기존 테이블 마이그레이션)
+        try:
+            cursor.execute('ALTER TABLE trading_activity ADD COLUMN interest_fee REAL DEFAULT 0')
+        except:
+            pass  # 이미 컬럼이 존재하면 무시
 
         # trading_activity 인덱스
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_activity_trde_dt ON trading_activity(trde_dt)')
@@ -777,8 +784,8 @@ class DBManager:
                 INSERT INTO trading_activity (
                     trade_no, trde_dt, stock_code, stock_name, contract_dt,
                     in_out_tp, trade_qty, trade_unit_price, trade_amt,
-                    loan_dt, loan_repay_amt, cmsn_tax_sum
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    loan_dt, loan_repay_amt, cmsn_tax_sum, interest_fee
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 trade_no,
                 trde_dt,
@@ -791,7 +798,8 @@ class DBManager:
                 self._safe_float(trade_data.get('trde_amt', '0')),
                 trade_data.get('loan_dt', ''),
                 self._safe_float(trade_data.get('loan_amt_rpya', '0')),
-                self._safe_float(trade_data.get('tax_sum_cmsn', '0'))
+                self._safe_float(trade_data.get('tax_sum_cmsn', '0')),
+                self._safe_float(trade_data.get('int_ls_usfe', '0'))
             ))
             conn.commit()
             return True, False
@@ -1022,3 +1030,42 @@ class DBManager:
 
         conn.close()
         return results
+
+    def migrate_interest_fee_to_trading_activity(self):
+        """
+        trade_ledger의 int_ls_usfe를 trading_activity의 interest_fee로 마이그레이션.
+        기존 데이터에 이자비용 반영을 위해 사용.
+        """
+        conn = self.get_connection()
+        cursor = conn.cursor()
+
+        try:
+            # trade_ledger에서 이자가 있는 매도 거래 조회
+            cursor.execute('''
+                SELECT trde_dt, trde_no, int_ls_usfe
+                FROM trade_ledger
+                WHERE int_ls_usfe > 0 AND io_tp_nm = '매도'
+            ''')
+            rows = cursor.fetchall()
+
+            updated = 0
+            for row in rows:
+                trde_dt, trde_no, interest = row
+                cursor.execute('''
+                    UPDATE trading_activity
+                    SET interest_fee = ?
+                    WHERE trde_dt = ? AND trade_no = ?
+                ''', (interest, trde_dt, trde_no))
+                if cursor.rowcount > 0:
+                    updated += 1
+
+            conn.commit()
+            print(f"이자비용 마이그레이션 완료: {updated}건 업데이트")
+            return updated
+        except Exception as e:
+            print(f"Error migrating interest fee: {e}")
+            import traceback
+            traceback.print_exc()
+            return 0
+        finally:
+            conn.close()
