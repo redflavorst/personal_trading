@@ -1,16 +1,17 @@
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, date
 
 class TradeStats:
     """트레이딩 통계 계산 클래스"""
 
     @staticmethod
-    def calculate_statistics(positions):
+    def calculate_statistics(positions, unrealized_pnl=None):
         """
         전체 포지션 데이터를 받아서 통계 계산
 
         Args:
             positions: TradeGrouper.group_by_position()의 반환값 (list of dict)
+            unrealized_pnl: 미실현 평가손익 (계좌 잔고 API에서 가져온 값, 선택사항)
 
         Returns:
             dict: 계산된 통계 데이터
@@ -26,7 +27,8 @@ class TradeStats:
                 'open_trades': 0,
                 'hourly_performance': {},
                 'stock_contribution': {},
-                'pnl_distribution': []
+                'pnl_distribution': [],
+                'unrealized_pnl': unrealized_pnl or 0
             }
 
         df = pd.DataFrame(positions)
@@ -51,8 +53,8 @@ class TradeStats:
         avg_loss = losses.mean() if len(losses) > 0 else 1  # 0으로 나누기 방지
         avg_rr = avg_win / avg_loss if avg_loss > 0 else 0
 
-        # 4. Equity Curve (누적 손익 곡선)
-        equity_curve = TradeStats._calculate_equity_curve(closed_df)
+        # 4. Equity Curve (누적 손익 곡선) - 미실현 손익 포함
+        equity_curve = TradeStats._calculate_equity_curve(closed_df, unrealized_pnl)
 
         # 5. Win/Loss Histogram (손익 분포 히스토그램)
         win_loss_histogram = TradeStats._calculate_win_loss_histogram(closed_df)
@@ -74,17 +76,37 @@ class TradeStats:
             'equity_curve': equity_curve,
             'win_loss_histogram': win_loss_histogram,
             'win_loss_metrics': win_loss_metrics,
-            'stock_contribution': stock_contribution
+            'stock_contribution': stock_contribution,
+            'unrealized_pnl': unrealized_pnl or 0
         }
 
     @staticmethod
-    def _calculate_equity_curve(closed_df):
+    def _calculate_equity_curve(closed_df, unrealized_pnl=None):
         """
         일별 누적 손익 곡선 계산
-        Returns: {'dates': [...], 'cumulative_pnl': [...]}
+        오늘 날짜에 미실현 평가손익을 추가하여 총 손익 표시
+
+        Args:
+            closed_df: 청산된 포지션 DataFrame
+            unrealized_pnl: 미실현 평가손익 (계좌 잔고에서 가져온 값)
+
+        Returns: {'dates': [...], 'cumulative_pnl': [...], 'has_unrealized': bool}
         """
+        def format_date(date_str):
+            if isinstance(date_str, str) and len(date_str) == 8:
+                return f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
+            return date_str
+
         if closed_df.empty or 'exit_date' not in closed_df.columns:
-            return {'dates': [], 'cumulative_pnl': []}
+            # 실현손익이 없어도 미실현 손익이 있으면 오늘 날짜로 표시
+            if unrealized_pnl and unrealized_pnl != 0:
+                today = date.today().strftime("%Y-%m-%d")
+                return {
+                    'dates': [today],
+                    'cumulative_pnl': [unrealized_pnl],
+                    'has_unrealized': True
+                }
+            return {'dates': [], 'cumulative_pnl': [], 'has_unrealized': False}
 
         # exit_date 기준으로 정렬
         df_sorted = closed_df.sort_values('exit_date').copy()
@@ -93,17 +115,31 @@ class TradeStats:
         daily_pnl = df_sorted.groupby('exit_date')['pnl'].sum().reset_index()
         daily_pnl['cumulative_pnl'] = daily_pnl['pnl'].cumsum()
 
-        # YYYYMMDD 형식 → YYYY-MM-DD 형식으로 변환 (Plotly가 제대로 인식하도록)
-        def format_date(date_str):
-            if isinstance(date_str, str) and len(date_str) == 8:
-                return f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
-            return date_str
-
         formatted_dates = [format_date(d) for d in daily_pnl['exit_date'].tolist()]
+        cumulative_values = daily_pnl['cumulative_pnl'].tolist()
+
+        has_unrealized = False
+
+        # 미실현 손익이 있으면 오늘 날짜에 추가
+        if unrealized_pnl and unrealized_pnl != 0:
+            today = date.today().strftime("%Y-%m-%d")
+            last_realized_pnl = cumulative_values[-1] if cumulative_values else 0
+
+            # 오늘이 마지막 날짜와 같으면 값만 업데이트, 다르면 새 포인트 추가
+            if formatted_dates and formatted_dates[-1] == today:
+                # 오늘 이미 실현손익이 있는 경우: 미실현 손익 추가
+                cumulative_values[-1] = last_realized_pnl + unrealized_pnl
+            else:
+                # 오늘 실현손익이 없는 경우: 새로운 데이터 포인트 추가
+                formatted_dates.append(today)
+                cumulative_values.append(last_realized_pnl + unrealized_pnl)
+
+            has_unrealized = True
 
         return {
             'dates': formatted_dates,
-            'cumulative_pnl': daily_pnl['cumulative_pnl'].tolist()
+            'cumulative_pnl': cumulative_values,
+            'has_unrealized': has_unrealized
         }
 
     @staticmethod

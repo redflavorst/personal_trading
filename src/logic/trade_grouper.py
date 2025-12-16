@@ -11,8 +11,12 @@ class TradeGrouper:
             return []
 
         # Ensure sorted by date/time (kt00007 fields)
-        # ctr_dt: 체결일, ctr_tm: 체결시간, ctr_no: 체결번호
-        trades_df = trades_df.sort_values(by=['ctr_dt', 'ctr_tm', 'ctr_no'])
+        # ctr_dt: 체결일, ctr_tm: 체결시간, io_tp: 매수/매도 (매수=2를 먼저), ctr_no: 체결번호
+        # 같은 시간에 매수/매도가 섞여있으면 매수를 먼저 처리해야 포지션이 올바르게 계산됨
+        trades_df = trades_df.copy()
+        trades_df['_sort_io'] = trades_df['io_tp'].apply(lambda x: 0 if str(x) == '2' else 1)
+        trades_df = trades_df.sort_values(by=['ctr_dt', 'ctr_tm', '_sort_io', 'ctr_no'])
+        trades_df = trades_df.drop(columns=['_sort_io'])
 
         positions = []
 
@@ -100,15 +104,23 @@ class TradeGrouper:
         avg_buy_price = total_buy_amt / total_buy_qty if total_buy_qty > 0 else 0
         avg_sell_price = total_sell_amt / total_sell_qty if total_sell_qty > 0 else 0
 
-        # 초기 투자 원금 = 매수 금액 - 매수 수수료 (실제 보유한 주식 가치)
-        initial_investment = total_buy_amt - buy_fee
+        # 초기 투자 원금 = 매수 금액 + 매수 수수료 (실제 투입 비용)
+        initial_investment = total_buy_amt + buy_fee
 
-        # Realized P/L (only for closed portion)
-        # P&L ($) = 매도 금액 - (원가 × 매도 수량) - 매도 수수료 - 세금
-        realized_pl = total_sell_amt - (avg_buy_price * total_sell_qty) - sell_fee - total_tax
+        # 매수 없이 매도만 있는 경우 (기존 보유분 매도) - 손익 계산 불가
+        # 이 경우 손익을 0으로 처리하고 별도 표시
+        if total_buy_qty == 0 and total_sell_qty > 0:
+            # 기존 보유분 매도 - 매수 기록이 없어 정확한 손익 계산 불가
+            realized_pl = 0
+            realized_pl_pct = 0
+            is_open = False  # 강제로 CLOSED 처리하되 손익은 0
+        else:
+            # Realized P/L (only for closed portion)
+            # P&L ($) = 매도 금액 - 매수 금액 - 전체 수수료 - 세금
+            realized_pl = total_sell_amt - total_buy_amt - buy_fee - sell_fee - total_tax
 
-        # P&L (%) = (P&L $ / 초기 투자 원금) × 100
-        realized_pl_pct = (realized_pl / initial_investment * 100) if initial_investment > 0 else 0
+            # P&L (%) = (P&L $ / 초기 투자 원금) × 100
+            realized_pl_pct = (realized_pl / initial_investment * 100) if initial_investment > 0 else 0
         
         return {
             'position_id': f"{first_trade['ctr_dt']}_{first_trade['stk_cd']}", # Simple ID

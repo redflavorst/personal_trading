@@ -96,14 +96,68 @@ def render_hourly_performance(hourly_data):
     st.plotly_chart(fig, width='stretch')
 
 
-def render_equity_curve(equity_curve_data):
-    """누적 손익 곡선 (Equity Curve) - 프로페셔널 스타일"""
-    if not equity_curve_data or not equity_curve_data.get('dates'):
+def render_equity_curve(positions, unrealized_pnl=None):
+    """누적 손익 곡선 (Equity Curve) - 기간 선택 기능 포함"""
+    from datetime import datetime, timedelta
+    from src.logic.trade_stats import TradeStats
+
+    if not positions:
         st.info("데이터가 충분하지 않습니다.")
+        return
+
+    # 기간 선택 버튼
+    period_options = ["1W", "1M", "3M", "6M", "YTD", "1Y", "All"]
+    selected_period = st.radio(
+        "기간 선택",
+        period_options,
+        horizontal=True,
+        index=4,  # 기본값: YTD
+        key="equity_period_filter"
+    )
+
+    # 기간에 따른 시작일 계산
+    today = datetime.now()
+    if selected_period == "1W":
+        start_date = (today - timedelta(days=7)).strftime("%Y%m%d")
+    elif selected_period == "1M":
+        start_date = (today - timedelta(days=30)).strftime("%Y%m%d")
+    elif selected_period == "3M":
+        start_date = (today - timedelta(days=90)).strftime("%Y%m%d")
+    elif selected_period == "6M":
+        start_date = (today - timedelta(days=180)).strftime("%Y%m%d")
+    elif selected_period == "YTD":
+        start_date = datetime(today.year, 1, 1).strftime("%Y%m%d")
+    elif selected_period == "1Y":
+        start_date = (today - timedelta(days=365)).strftime("%Y%m%d")
+    else:  # All
+        start_date = None
+
+    # 포지션 필터링 (exit_date 기준)
+    if start_date:
+        filtered_positions = [
+            p for p in positions
+            if p['status'] == 'OPEN' or (p['exit_date'] != '-' and p['exit_date'] >= start_date)
+        ]
+        closed_count = len([p for p in filtered_positions if p['status'] == 'CLOSED'])
+        total_count = len([p for p in positions if p['status'] == 'CLOSED'])
+        period_label = f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:]}"
+        st.caption(f"📌 {period_label} 이후 청산 기준 ({closed_count}/{total_count}건)")
+    else:
+        filtered_positions = positions
+        total_count = len([p for p in positions if p['status'] == 'CLOSED'])
+        st.caption(f"📌 전체 기간 ({total_count}건)")
+
+    # 필터링된 데이터로 통계 재계산
+    stats = TradeStats.calculate_statistics(filtered_positions, unrealized_pnl=unrealized_pnl)
+    equity_curve_data = stats.get('equity_curve', {})
+
+    if not equity_curve_data or not equity_curve_data.get('dates'):
+        st.info("선택한 기간에 데이터가 없습니다.")
         return
 
     dates = equity_curve_data['dates']
     cumulative_pnl = equity_curve_data['cumulative_pnl']
+    has_unrealized = equity_curve_data.get('has_unrealized', False)
 
     fig = go.Figure()
 
@@ -125,7 +179,7 @@ def render_equity_curve(equity_curve_data):
     # 레이아웃 설정 (트레이딩 차트 스타일)
     fig.update_layout(
         title={
-            'text': "Equity Curve (누적 손익)",
+            'text': f"Equity Curve ({selected_period})",
             'font': {'size': 20, 'color': '#2c3e50', 'family': 'Arial Black'}
         },
         xaxis_title="Date",
@@ -160,24 +214,26 @@ def render_equity_curve(equity_curve_data):
         )
     )
 
-    # 범위 선택 버튼 추가
-    fig.update_xaxes(
-        rangeselector=dict(
-            buttons=list([
-                dict(count=7, label="1w", step="day", stepmode="backward"),
-                dict(count=1, label="1m", step="month", stepmode="backward"),
-                dict(count=3, label="3m", step="month", stepmode="backward"),
-                dict(count=6, label="6m", step="month", stepmode="backward"),
-                dict(step="all", label="All")
-            ]),
-            bgcolor='#ecf0f1',
-            activecolor='#3498db',
-            font=dict(color='#2c3e50')
-        ),
-        rangeslider=dict(visible=False)
-    )
+    st.plotly_chart(fig, use_container_width=True)
 
-    st.plotly_chart(fig, width='stretch')
+    # 미실현 손익 포함 여부 표시
+    if has_unrealized:
+        st.caption("📌 오늘 날짜에 미실현 평가손익이 포함되어 있습니다.")
+
+    # 요약 통계 표시
+    if cumulative_pnl:
+        final_pnl = cumulative_pnl[-1]
+        max_pnl = max(cumulative_pnl)
+        min_pnl = min(cumulative_pnl)
+
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            label = "최종 누적손익 (실현+미실현)" if has_unrealized else "최종 누적손익"
+            st.metric(label, f"₩{final_pnl:,.0f}")
+        with col2:
+            st.metric("최고점", f"₩{max_pnl:,.0f}")
+        with col3:
+            st.metric("최저점", f"₩{min_pnl:,.0f}")
 
 
 def render_win_loss_histogram(histogram_data):
